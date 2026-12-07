@@ -12,6 +12,9 @@
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
+        <!-- 進階功能: Visibility 綁到 AdvancedSwitch 的元件只在 Advanced 開啟時顯示 -->
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+
         <!-- KPI 數字方塊 -->
         <Style x:Key="KpiTile" TargetType="Border" BasedOn="{StaticResource Panel}">
             <Setter Property="Padding" Value="16,12,16,12"/>
@@ -167,6 +170,24 @@
                     <TextBlock Text="SCPI 指令分析" Foreground="{DynamicResource MutedBrush}" Margin="10,0,0,0" VerticalAlignment="Center"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" WindowChrome.IsHitTestVisibleInChrome="True">
+                    <!-- 進階功能開關 (每次啟動預設關閉) -->
+                    <Border Background="{DynamicResource SegmentBgBrush}" CornerRadius="9" Padding="12,4,4,4" Margin="0,0,10,0" VerticalAlignment="Center"
+                            ToolTip="顯示進階設定 (只統計指定程序、歸併 SCPI 長短格式)。關閉時這些設定會隱藏且不套用。">
+                        <CheckBox x:Name="AdvancedSwitch" Style="{StaticResource Switch}" IsChecked="False">
+                            <TextBlock Text="Advanced" FontSize="12" FontWeight="SemiBold" Margin="0,0,10,0">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsChecked, ElementName=AdvancedSwitch}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </CheckBox>
+                    </Border>
                     <!-- 主題切換 -->
                     <Border Background="{DynamicResource SegmentBgBrush}" CornerRadius="9" Padding="3" Margin="0,0,14,0" VerticalAlignment="Center"
                             ToolTip="切換深色 / 淺色主題">
@@ -193,11 +214,15 @@
                 <!-- ===== 左側: 擷取控制 ===== -->
                 <Border Style="{StaticResource Panel}" Padding="20,18" Margin="0,0,14,0">
                     <DockPanel>
-                        <StackPanel DockPanel.Dock="Bottom">
-                            <CheckBox x:Name="NormalizeSwitch" Style="{StaticResource Switch}" IsChecked="True" Content="歸併 SCPI 長短格式"
+                        <!-- 進階設定: 只在 Advanced 開啟時顯示與套用 -->
+                        <StackPanel x:Name="AdvancedOptions" DockPanel.Dock="Bottom"
+                                    Visibility="{Binding IsChecked, ElementName=AdvancedSwitch, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="只統計這些程序" Style="{StaticResource Caps}" Margin="2,0,0,6"/>
+                            <TextBox x:Name="ProcessFilterBox" Style="{StaticResource DarkTextBox}" Tag="例如 ATE.exe；留空 = 所有程序"
+                                     Margin="0,0,0,14"
+                                     ToolTip="程序名稱或 PID，多個以逗號分隔。其他程序 (例如 NI VISA Interactive) 的呼叫不列入統計，但仍保留在 trace.xml。"/>
+                            <CheckBox x:Name="NormalizeSwitch" Style="{StaticResource Switch}" IsChecked="False" Content="歸併 SCPI 長短格式"
                                       ToolTip="把 VOLTage 與 VOLT 視為同一個指令"/>
-                            <Button x:Name="OpenExistingButton" Style="{StaticResource GhostButton}" Content="分析既有紀錄檔…" Margin="0,14,0,0"
-                                    Click="OpenExisting_Click"/>
                         </StackPanel>
 
                         <StackPanel>
@@ -235,7 +260,9 @@
                                 <TextBlock x:Name="KpiCommands" Text="0" Style="{StaticResource KpiValue}" Foreground="{DynamicResource AccentGradient}"/>
                             </StackPanel>
                         </Border>
-                        <Border Style="{StaticResource KpiTile}">
+                        <!-- Advanced 才顯示；隱藏時 UniformGrid 由其餘方塊平分寬度 -->
+                        <Border Style="{StaticResource KpiTile}"
+                                Visibility="{Binding IsChecked, ElementName=AdvancedSwitch, Converter={StaticResource BoolToVis}}">
                             <StackPanel>
                                 <TextBlock Text="不重複指令" Style="{StaticResource Caps}"/>
                                 <TextBlock x:Name="KpiUnique" Text="0" Style="{StaticResource KpiValue}"/>
@@ -302,7 +329,13 @@
                         <Border Grid.Column="1" Style="{StaticResource Panel}" Padding="16,12,8,10">
                             <DockPanel>
                                 <Grid DockPanel.Dock="Top" Margin="0,0,8,8">
-                                    <TextBlock Text="即時指令流" Style="{StaticResource PanelTitle}"/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="即時指令流" Style="{StaticResource PanelTitle}" VerticalAlignment="Center"/>
+                                        <!-- 只顯示某一台儀器 (只影響指令流，不影響統計) -->
+                                        <ComboBox x:Name="StreamFilter" Style="{StaticResource DropDown}" Width="190" Height="28" Margin="14,-4,0,-4"
+                                                  DisplayMemberPath="Name" SelectionChanged="StreamFilter_SelectionChanged"
+                                                  ToolTip="只顯示某一台儀器的指令 (不影響統計與報告)"/>
+                                    </StackPanel>
                                     <TextBlock Text="▶ 寫入   ◀ 讀取   ✕ 錯誤" HorizontalAlignment="Right" Foreground="{DynamicResource FaintBrush}"
                                                FontSize="11.5" VerticalAlignment="Center"/>
                                 </Grid>

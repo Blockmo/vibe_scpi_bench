@@ -23,10 +23,10 @@ namespace AteBench
         readonly string _baseDir;
         TraceReader _reader;
 
-        public Session(string baseDir = null, bool normalize = true)
+        public Session(string baseDir = null, bool normalize = true, ProcessFilter filter = null)
         {
             _baseDir = baseDir ?? DefaultBaseDir();
-            Analyzer = new Analyzer(normalize);
+            Analyzer = new Analyzer(normalize) { Filter = filter };
         }
 
         /// <summary>預設輸出位置: 執行檔旁的 captures；若該處不可寫入則改用「文件\ATE Bench\captures」。</summary>
@@ -90,26 +90,31 @@ namespace AteBench
                 { "captured", captured },
                 { "start_tod", Analyzer.StartTod },
                 { "markers", Analyzer.Markers.Select(m => new object[] { m.Key, m.Value }).ToArray() },
-                { "pid_names", Analyzer.PidNames.ToDictionary(p => p.Key.ToString(CultureInfo.InvariantCulture), p => (object)p.Value) }
+                { "pid_names", Analyzer.PidNames.ToDictionary(p => p.Key.ToString(CultureInfo.InvariantCulture), p => (object)p.Value) },
+                // 僅供記錄；重新分析時採用當時指定的篩選
+                { "process_filter", Analyzer.Filter != null ? Analyzer.Filter.Description : "" }
             };
             File.WriteAllText(Path.Combine(OutDir, SessionFile), new JavaScriptSerializer().Serialize(meta), new UTF8Encoding(false));
             return Report.Generate(Analyzer, OutDir, LogPath, captured);
         }
 
-        /// <summary>分析既有的 I/O Trace XML 紀錄檔 (本工具擷取的，或從 NI I/O Trace 手動記錄的)。</summary>
-        public static string AnalyzeFile(string xmlPath, string outDir = null, bool normalize = true)
+        /// <summary>
+        /// 分析既有的 I/O Trace XML 紀錄檔 (本工具擷取的，或從 NI I/O Trace 手動記錄的)。
+        /// filter 為 null 時統計所有程序。依名稱篩選需要 session.json 內的程序名稱；手動記錄的紀錄檔請改用 PID 篩選。
+        /// </summary>
+        public static string AnalyzeFile(string xmlPath, string outDir = null, bool normalize = true, ProcessFilter filter = null)
         {
             Analyzer unused;
-            return AnalyzeFile(xmlPath, outDir, normalize, out unused);
+            return AnalyzeFile(xmlPath, outDir, normalize, filter, out unused);
         }
 
         /// <summary>同上，並回傳分析結果供介面顯示。</summary>
-        public static string AnalyzeFile(string xmlPath, string outDir, bool normalize, out Analyzer analyzer)
+        public static string AnalyzeFile(string xmlPath, string outDir, bool normalize, ProcessFilter filter, out Analyzer analyzer)
         {
             xmlPath = Path.GetFullPath(xmlPath);
             if (!File.Exists(xmlPath)) throw new FileNotFoundException("找不到紀錄檔: " + xmlPath);
             outDir = outDir ?? Path.GetDirectoryName(xmlPath);
-            var a = analyzer = new Analyzer(normalize);
+            var a = analyzer = new Analyzer(normalize) { Filter = filter };
             string captured = "";
 
             string metaPath = Path.Combine(Path.GetDirectoryName(xmlPath), SessionFile);

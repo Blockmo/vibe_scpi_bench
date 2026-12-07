@@ -19,7 +19,32 @@
 
 右上角的 **Dark / Light** 可切換深色 / 淺色主題，擷取中也能即時切換；選擇會記住，第一次啟動時依 Windows 的應用程式色彩設定。
 
-「分析既有紀錄檔…」可載入先前的 `trace.xml`，儀表板會顯示該次擷取的結果並重新產生報告。
+「即時指令流」標題旁的下拉式選單可選擇只顯示某一台儀器的指令 (只影響指令流，不影響統計與報告)；
+切換時會從已記錄的資料重建最後 500 筆，擷取中與擷取後都能切換。
+
+### 進階設定 (Advanced)
+
+右上角 Dark 左側的 **Advanced** 開關，每次啟動預設關閉。打開後左下角會出現進階設定：
+
+- **不重複指令**：儀表板上方的「不重複指令」數字方塊。
+- **只統計這些程序**：見下一節。
+- **歸併 SCPI 長短格式** (預設關閉)：打開時 `VOLTage` 與 `VOLT` 算同一個指令，以短格式顯示；
+  關閉時不同寫法分開統計 (大小寫一律不分)。報告的「實際寫法」欄會列出程式實際送出的寫法。
+
+Advanced 關閉時這些設定會隱藏且**不套用** (統計所有程序、不歸併)；已輸入的內容會保留，再打開即恢復。
+擷取中不能切換 Advanced 或修改進階設定。
+
+### 只統計 ATE 程式 (程序篩選)
+
+NI I/O Trace 會記錄本機**所有**程序的 VISA / 488.2 呼叫；擷取期間若同時開著 NI VISA Interactive、NI MAX
+或另一支測試程式，它們的指令也會混進統計。打開 Advanced，在左下角「只統計這些程序」填入 ATE 程式的名稱
+(例如 `ATE.exe`，可省略 `.exe`、不分大小寫；多個以逗號分隔；也可填 PID)，就只統計這些程序。
+
+- 篩選只影響統計，`trace.xml` 仍保留所有程序的呼叫，事後可用不同的篩選重新分析。
+- 報告標題下方會列出每個程序的呼叫次數，並標示哪些「未列入統計」。
+- 輸入會記住，下次啟動沿用；留空 = 所有程序。擷取中會顯示「已略過其他程序的 N 次呼叫」。
+- 依名稱篩選需要知道程序名稱：本工具擷取時會記在 `session.json`；直接用 NI I/O Trace 手動記錄的
+  紀錄檔沒有名稱，請改填 PID。
 
 每次擷取的輸出在執行檔旁的 `captures\<日期_時間>\`
 (該位置不可寫入時改用「文件\ATE Bench\captures」)：
@@ -30,7 +55,13 @@
 | `report.xlsx` | 同樣內容的 Excel (儀器 / 指令 / 時間軸三個工作表) |
 | `commands.csv`、`instruments.csv`、`timeline.csv` | 原始統計資料 |
 | `trace.xml` | NI I/O Trace 原始紀錄，可重新分析 |
-| `session.json` | 擷取時間、程序名稱 |
+| `session.json` | 擷取時間、程序名稱、使用的程序篩選 |
+
+報告中的各區塊 (儀器總覽、指令統計、錯誤 / 逾時、時間軸) 點標題即可折疊 / 展開。
+報告右上角也有 **Advanced** 開關 (每次開啟預設關閉)，打開才顯示「不重複指令」、「匯流排 I/O 總時間」、「送出 / 接收 bytes」三個數字。
+時間軸右側可選擇 `.txt` 或 `.csv` 再按 **Export**，把目前篩選、排序後的全部列 (不只目前這頁) 匯出
+(欄位：時刻、儀器、函式、方向、內容、狀態；`.txt` 為 Tab 分隔，`.csv` 為逗號分隔、內容含逗號時加引號；
+皆為 UTF-8，Excel / 記事本可直接開啟)，檔名為 `<擷取資料夾>_timeline.txt` / `.csv`。
 
 ### 命令列
 
@@ -38,10 +69,17 @@
 AteBench.exe capture [-o 資料夾]             主控台擷取；按 Enter 停止
 AteBench.exe capture --run "ATE.exe 參數"    啟動 ATE 程式，程式結束時自動停止並產生報告
 AteBench.exe analyze trace.xml [-o 資料夾]   重新分析既有紀錄檔
-AteBench.exe selftest                        SCPI 拆解自我測試
+AteBench.exe selftest                        SCPI 拆解、程序篩選與分析自我測試
 ```
 
-選項：`--no-normalize` 不歸併 SCPI 長短格式；`--no-open` 不自動開啟報告。
+選項：
+
+- `--process 名稱或PID`：只統計這些程序 (逗號分隔，可重複指定)，用於 `capture` 與 `analyze`。
+- `--run` 時若沒指定 `--process`，只統計由 `--run` 啟動的程序及其子程序 (包含中途結束的)。
+- `--no-normalize` 不歸併 SCPI 長短格式 (命令列預設歸併，與圖形介面的預設不同)；`--no-open` 不自動開啟報告。
+
+擷取中若發生錯誤 (或程式異常結束)，會先停止 NI I/O Trace 的擷取，避免它繼續拖慢 ATE；
+已記錄的 `trace.xml` 會保留，可用命令列 `analyze` 重新分析。
 
 ## 建置
 
@@ -59,6 +97,8 @@ build.bat          等同 dotnet build AteBench\AteBench.csproj -c Release -o di
 | `AteBench\Analyzer.cs` | 辨識儀器、統計指令、查詢與回應配對 |
 | `AteBench\Report.cs`、`Xlsx.cs`、`report_template.html` | 輸出 HTML / CSV / XLSX 報告 |
 | `AteBench\Session.cs` | 擷取工作階段 (GUI 與命令列共用) |
+| `AteBench\ProcessFilter.cs` | 程序篩選 (名稱 / PID)、追蹤 `--run` 啟動的程序樹 |
+| `AteBench\Settings.cs` | 使用者設定 (登錄檔 `HKCU\Software\ATE Bench`：主題、程序篩選) |
 | `AteBench\MainWindow.xaml`、`MainWindow.xaml.cs` | 主視窗 (儀表板) 與操作流程 |
 | `AteBench\Theme.xaml` | 按鈕、輸入框、開關、捲軸等元件樣式 |
 | `AteBench\Palette.Dark.xaml`、`Palette.Light.xaml` | 深色 / 淺色調色盤 (兩者的鍵一一對應) |
@@ -76,7 +116,7 @@ build.bat          等同 dotnet build AteBench\AteBench.csproj -c Release -o di
 
 - 一次 write 內以 `;` 串接的指令會分開計算，相對路徑會展開
   (`SOUR:VOLT 1;CURR 2` → `SOUR:VOLT`、`SOUR:CURR`)。
-- 長短格式歸併成短格式 (`VOLTage` = `VOLT`)；報告會同時列出實際送出的寫法。
+- 開啟歸併時，長短格式歸併成短格式 (`VOLTage` = `VOLT`)；報告會同時列出實際送出的寫法。
 - 查詢指令會與下一次讀取配對，顯示回應範例；`*IDN?` 的回應會顯示在儀器總覽。
 - `viPrintf` / `viQueryf` 等格式化 I/O 以實際送上匯流排的資料計算，不會重複計數。
 

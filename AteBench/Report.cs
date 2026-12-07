@@ -134,10 +134,12 @@ namespace AteBench
                     "duration_s", a.FirstAbs != null ? R(a.LastAbs - first, 3) : 0.0,
                     "normalize", a.Normalize, "truncated_buffers", a.TruncatedBuffers,
                     "processes", a.PidOrder.OrderByDescending(p => a.PidCalls[p]).Select(p => Obj(
-                        "pid", p, "name", a.PidNames.ContainsKey(p) ? a.PidNames[p] : "", "calls", a.PidCalls[p])).ToArray(),
+                        "pid", p, "name", a.PidNames.ContainsKey(p) ? a.PidNames[p] : "", "calls", a.PidCalls[p],
+                        "excluded", !a.Includes(p))).ToArray(),
+                    "process_filter", a.Filter != null ? a.Filter.Description : "",
                     "markers", a.Markers.Select(m => m.Value).ToArray()),
                 "totals", Obj(
-                    "api_calls", a.NCalls,
+                    "api_calls", a.NCalls, "excluded_calls", a.ExcludedCalls,
                     "writes", real.Sum(i => i.Writes), "reads", real.Sum(i => i.Reads),
                     "commands", real.Sum(i => i.Commands), "unique", real.Sum(i => i.Cmds.Count),
                     "unique_global", real.SelectMany(i => i.Cmds.Keys).Distinct().Count(),

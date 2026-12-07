@@ -91,6 +91,8 @@ namespace AteBench
         public readonly Dictionary<int, int> PidCalls = new Dictionary<int, int>();
         public readonly List<int> PidOrder = new List<int>();
         public int NCalls, TruncatedBuffers;
+        public ProcessFilter Filter;         // null = 統計所有程序
+        public int ExcludedCalls;            // 被程序篩選略過的呼叫數
         public double? FirstAbs;
         public double LastAbs;
         public string FirstText = "";
@@ -100,6 +102,7 @@ namespace AteBench
         readonly Dictionary<long, string> _visaSessions = new Dictionary<long, string>();
         readonly Dictionary<long, string> _gpibDevs = new Dictionary<long, string>();
         readonly Dictionary<string, BoardState> _gpibAddr = new Dictionary<string, BoardState>();
+        readonly Dictionary<int, bool> _included = new Dictionary<int, bool>();
         double? _lastTod;
         int _day;
 
@@ -245,10 +248,22 @@ namespace AteBench
             return s.TrimEnd('\r', '\n', '\0');
         }
 
+        /// <summary>此程序的呼叫是否列入統計 (每個 PID 第一次出現時決定，之後沿用)。</summary>
+        public bool Includes(int pid)
+        {
+            if (Filter == null) return true;
+            bool inc;
+            if (!_included.TryGetValue(pid, out inc))
+            {
+                string name;
+                PidNames.TryGetValue(pid, out name);
+                _included[pid] = inc = Filter.Matches(pid, name);
+            }
+            return inc;
+        }
+
         public void Feed(Call c)
         {
-            NCalls++;
-            int seq = NCalls;
             if (!PidCalls.ContainsKey(c.Pid))
             {
                 PidCalls[c.Pid] = 0;
@@ -256,6 +271,7 @@ namespace AteBench
             }
             PidCalls[c.Pid]++;
 
+            // 跨午夜的換日判斷看所有程序的呼叫，篩選掉的也算
             double tod = c.TIn ?? (_lastTod ?? 0.0);
             if (_lastTod == null)
             {
@@ -265,6 +281,14 @@ namespace AteBench
             else if (tod < _lastTod.Value - 43200) _day++;
             _lastTod = tod;
             double absT = tod + 86400.0 * _day;
+
+            if (!Includes(c.Pid))
+            {
+                ExcludedCalls++;
+                return;
+            }
+            NCalls++;
+            int seq = NCalls;
             if (FirstAbs == null)
             {
                 FirstAbs = absT;

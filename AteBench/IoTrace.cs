@@ -43,8 +43,22 @@ namespace AteBench
         [DllImport("kernel32.dll")]
         static extern bool CloseHandle(IntPtr handle);
 
+        static IoTrace _active;           // 擷取中的實例，程式異常結束時用來停止擷取
+        readonly object _lock = new object();
         bool _launched;
         public bool Capturing { get; private set; }
+
+        /// <summary>
+        /// 停止仍在進行的擷取；沒有擷取時不做事，也不丟出例外。
+        /// 用於例外處理與程式異常結束，避免 NI I/O Trace 在本程式結束後繼續擷取 (並拖慢 ATE)。
+        /// </summary>
+        public static void StopActive()
+        {
+            IoTrace t = _active;
+            if (t == null) return;
+            try { t.Stop(); }
+            catch (Exception) { /* 已在錯誤處理中，無法再做什麼 */ }
+        }
 
         public static string FindExe()
         {
@@ -141,20 +155,26 @@ namespace AteBench
             if (rc != 0)
                 throw new IoTraceException("無法啟動 NI I/O Trace 擷取 (錯誤碼 " + rc + ")。若 I/O Trace 已在擷取中，請先停止它再試。");
             Capturing = true;
+            _active = this;
         }
 
+        /// <summary>停止擷取。可重複呼叫，也可能同時從不同執行緒呼叫 (例如例外處理)。</summary>
         public void Stop()
         {
-            if (Capturing)
+            lock (_lock)
             {
-                nispy_StopSpying();
-                Capturing = false;
-                Thread.Sleep(1000);     // 等 I/O Trace 把紀錄檔寫完
-            }
-            if (_launched)
-            {
-                nispy_CloseSpy();
-                _launched = false;
+                if (Capturing)
+                {
+                    nispy_StopSpying();
+                    Capturing = false;
+                    Thread.Sleep(1000);     // 等 I/O Trace 把紀錄檔寫完
+                }
+                if (_launched)
+                {
+                    nispy_CloseSpy();
+                    _launched = false;
+                }
+                if (_active == this) _active = null;
             }
         }
     }

@@ -92,4 +92,12 @@ namespace AteBench
         public string Inst { get; set; }
         public string Text { get; set; }
     }
+
+    /// <summary>即時指令流的儀器選單項目。Idx = -1 表示所有儀器。</summary>
+    public sealed class StreamFilterOption
+    {
+        public string Name { get; set; }
+        public int Idx { get; set; }
+        public override string ToString() { return Name; }     // 無障礙 / UI Automation 顯示名稱
+    }
 }

@@ -19,9 +19,14 @@ namespace AteBench
         enum State { Idle, Busy, Capturing }
 
         const int MaxStreamRows = 500;
+        const string FilterSetting = "ProcessFilter";
+        const string IdleHint = "按下按鈕開始擷取，再啟動 ATE 程式進行測試。";
+        const string CapturingHint = "現在可以啟動 ATE 程式。測試結束後再按一次按鈕產生報告。";
 
         readonly ObservableCollection<InstrumentVm> _instruments = new ObservableCollection<InstrumentVm>();
         readonly ObservableCollection<StreamItem> _stream = new ObservableCollection<StreamItem>();
+        readonly ObservableCollection<StreamFilterOption> _streamOptions = new ObservableCollection<StreamFilterOption>();
+        static readonly StreamFilterOption AllInstruments = new StreamFilterOption { Name = "所有儀器", Idx = -1 };
         readonly Dictionary<int, InstrumentVm> _instByIdx = new Dictionary<int, InstrumentVm>();
         readonly DispatcherTimer _poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         readonly Stopwatch _frameWatch = Stopwatch.StartNew();
@@ -36,16 +41,23 @@ namespace AteBench
         State _state = State.Idle;
         int _lastEvent;                 // 已顯示到指令流的事件數
         double _bucketW, _bucketR;      // 這一秒累計的指令數 / 讀取數
+        int _shownExcluded;             // 提示文字顯示的「略過其他程序」次數
+        int _streamInst = -1;           // 指令流只顯示這台儀器 (Instrument.Idx)；-1 = 所有儀器
+        Analyzer _viewAnalyzer;         // 儀表板目前顯示的分析結果 (切換指令流儀器時重建用)
         string _reportPath;
 
         public MainWindow()
         {
             InitializeComponent();
+            ProcessFilterBox.Text = Settings.Get(FilterSetting) ?? "";
             (ThemeManager.Current == AppTheme.Light ? LightThemeButton : DarkThemeButton).IsChecked = true;
             ThemeManager.Changed += OnThemeChanged;
             _kpiText = new[] { KpiInstruments, KpiCommands, KpiUnique, KpiWrites, KpiReads, KpiErrors };
             InstrumentList.ItemsSource = _instruments;
             StreamList.ItemsSource = _stream;
+            _streamOptions.Add(AllInstruments);
+            StreamFilter.ItemsSource = _streamOptions;
+            StreamFilter.SelectedItem = AllInstruments;
             _poll.Tick += (s, e) => PollTick();
             CompositionTarget.Rendering += OnFrame;
             StateChanged += (s, e) => OnWindowStateChanged();
@@ -108,7 +120,8 @@ namespace AteBench
             StateText.SetResourceReference(TextBlock.ForegroundProperty, state == State.Capturing ? "CoralBrush" : "InkBrush");
             ElapsedText.SetResourceReference(TextBlock.ForegroundProperty, state == State.Capturing ? "InkBrush" : "MutedBrush");
             HintText.Text = hint;
-            NormalizeSwitch.IsEnabled = OpenExistingButton.IsEnabled = state == State.Idle;
+            NormalizeSwitch.IsEnabled = ProcessFilterBox.IsEnabled = AdvancedSwitch.IsEnabled = state == State.Idle;
+            StreamFilter.IsEnabled = state != State.Busy;     // 產生報告時分析器仍在背景更新，不重建指令流
         }
 
         void ShowBanner(bool ok, string title, string detail, bool withReport)
@@ -130,7 +143,12 @@ namespace AteBench
             _instruments.Clear();
             _instByIdx.Clear();
             _stream.Clear();
+            _viewAnalyzer = null;
+            StreamFilter.SelectedItem = AllInstruments;
+            _streamInst = -1;
+            while (_streamOptions.Count > 1) _streamOptions.RemoveAt(_streamOptions.Count - 1);
             _lastEvent = 0;
+            _shownExcluded = 0;
             _bucketW = _bucketR = 0;
             Array.Clear(_kpiTarget, 0, _kpiTarget.Length);
             Scope.Reset();
@@ -155,28 +173,56 @@ namespace AteBench
             Session session;
             try
             {
-                session = new Session(null, NormalizeSwitch.IsChecked == true);
+                session = new Session(null, ReadNormalize(), ReadFilter());
                 await Task.Run(() => session.Start());
             }
             catch (Exception ex)
             {
-                SetState(State.Idle, "待命", "按下按鈕開始擷取，再啟動 ATE 程式進行測試。");
+                SetState(State.Idle, "待命", IdleHint);
                 ShowBanner(false, "無法開始擷取", ex.Message, false);
                 return;
             }
             _session = session;
-            SetState(State.Capturing, "擷取中", "現在可以啟動 ATE 程式。測試結束後再按一次按鈕產生報告。");
+            SetState(State.Capturing, "擷取中", CapturingHint);
             Scope.Active = true;
             _bucketWatch.Restart();
             _poll.Start();
+        }
+
+        // 進階設定只在 Advanced 開啟時套用；關閉時隱藏並使用預設值 (統計所有程序、不歸併)，
+        // 已輸入的內容保留，再開啟 Advanced 即恢復。
+        bool Advanced { get { return AdvancedSwitch.IsChecked == true; } }
+
+        bool ReadNormalize() { return Advanced && NormalizeSwitch.IsChecked == true; }
+
+        /// <summary>讀取程序篩選欄位 (空白 = 所有程序)，並記住輸入供下次啟動沿用。</summary>
+        ProcessFilter ReadFilter()
+        {
+            if (!Advanced) return null;
+            string text = ProcessFilterBox.Text.Trim();
+            Settings.Set(FilterSetting, text);
+            return ProcessFilter.Parse(text);
         }
 
         void PollTick()
         {
             Session s = _session;
             if (s == null || _state != State.Capturing) return;
-            s.Poll();
-            SyncDashboard(s.Analyzer, true);
+            try
+            {
+                s.Poll();
+                SyncDashboard(s.Analyzer, true);
+            }
+            catch (Exception ex)
+            {
+                AbortCapture(s, ex);
+                return;
+            }
+            if (s.Analyzer.ExcludedCalls != _shownExcluded)
+            {
+                _shownExcluded = s.Analyzer.ExcludedCalls;
+                HintText.Text = CapturingHint + "\n已略過其他程序的 " + _shownExcluded.ToString("N0") + " 次呼叫。";
+            }
             int sec = (int)s.Elapsed;
             ElapsedText.Text = string.Format("{0:00}:{1:00}:{2:00}", sec / 3600, sec % 3600 / 60, sec % 60);
 
@@ -189,38 +235,25 @@ namespace AteBench
             }
         }
 
-        /// <summary>把分析器目前的狀態同步到儀表板 (即時擷取與載入既有紀錄檔共用)。</summary>
+        /// <summary>把分析器目前的狀態同步到儀表板 (擷取中即時更新與停止後的最終結果共用)。</summary>
         void SyncDashboard(Analyzer a, bool live)
         {
             long now = Environment.TickCount;
+            _viewAnalyzer = a;
 
-            // 指令流
-            int added = 0;
+            // 指令流 (活動波形統計所有儀器；列表只加入選單選擇的儀器)
+            var rows = new List<StreamItem>();
             for (; _lastEvent < a.Events.Count; _lastEvent++)
             {
                 TraceEvent ev = a.Events[_lastEvent];
                 if (ev.Dir == "W") _bucketW += ev.Cmds != null ? ev.Cmds.Count : 1;
                 else if (ev.Dir == "R") _bucketR += 1;
-                if (ev.Dir.Length == 0 && ev.Ok) continue;
-                if (!live && a.Events.Count - _lastEvent > MaxStreamRows) continue;     // 載入舊檔只顯示最後幾百筆
-                string name = a.Instruments[ev.Inst].Name;
-                string text = ev.Text;
-                if (!ev.Ok) text = (text.Length > 0 ? text + "   " : ev.Func + "   ") + "[" + (ev.Status.Length > 0 ? ev.Status : "ERR") + "]";
-                _stream.Add(new StreamItem
-                {
-                    Time = ev.Time.Length > 12 ? ev.Time.Substring(0, 12) : ev.Time,
-                    Dir = !ev.Ok ? "E" : ev.Dir,
-                    Inst = name.EndsWith("::INSTR") ? name.Substring(0, name.Length - 7) : name,
-                    Text = text
-                });
-                added++;
+                StreamItem row = ToStreamRow(a, ev);
+                if (row == null) continue;
+                rows.Add(row);
+                if (rows.Count > MaxStreamRows * 2) rows.RemoveRange(0, rows.Count - MaxStreamRows);   // 載入舊檔只保留最後幾百筆
             }
-            while (_stream.Count > MaxStreamRows) _stream.RemoveAt(0);
-            if (added > 0)
-            {
-                EmptyStream.Visibility = Visibility.Collapsed;
-                if (!StreamList.IsMouseOver) StreamList.ScrollIntoView(_stream[_stream.Count - 1]);   // 滑鼠停在上面時不自動捲動
-            }
+            AppendStream(rows);
 
             // 儀器卡片
             foreach (Instrument inst in a.Instruments)
@@ -232,6 +265,7 @@ namespace AteBench
                     vm = new InstrumentVm(inst.Name);
                     _instByIdx[inst.Idx] = vm;
                     _instruments.Add(vm);
+                    _streamOptions.Add(new StreamFilterOption { Name = ShortName(inst.Name), Idx = inst.Idx });
                     EmptyInstruments.Visibility = Visibility.Collapsed;
                 }
                 int io = inst.Writes + inst.Reads;
@@ -252,6 +286,57 @@ namespace AteBench
             _kpiTarget[4] = t.Reads;
             _kpiTarget[5] = t.Errors;
             KpiErrors.SetResourceReference(TextBlock.ForegroundProperty, t.Errors > 0 ? "CoralBrush" : "InkBrush");
+        }
+
+        static string ShortName(string name)
+        {
+            return name.EndsWith("::INSTR") ? name.Substring(0, name.Length - 7) : name;
+        }
+
+        /// <summary>事件轉成指令流的一列；不顯示 (成功的非 I/O 呼叫、不是選單選擇的儀器) 時回傳 null。</summary>
+        StreamItem ToStreamRow(Analyzer a, TraceEvent ev)
+        {
+            if (ev.Dir.Length == 0 && ev.Ok) return null;
+            if (_streamInst >= 0 && ev.Inst != _streamInst) return null;
+            string text = ev.Text;
+            if (!ev.Ok) text = (text.Length > 0 ? text + "   " : ev.Func + "   ") + "[" + (ev.Status.Length > 0 ? ev.Status : "ERR") + "]";
+            return new StreamItem
+            {
+                Time = ev.Time.Length > 12 ? ev.Time.Substring(0, 12) : ev.Time,
+                Dir = !ev.Ok ? "E" : ev.Dir,
+                Inst = ShortName(a.Instruments[ev.Inst].Name),
+                Text = text
+            };
+        }
+
+        void AppendStream(List<StreamItem> rows)
+        {
+            int skip = Math.Max(0, rows.Count - MaxStreamRows);
+            for (int i = skip; i < rows.Count; i++) _stream.Add(rows[i]);
+            while (_stream.Count > MaxStreamRows) _stream.RemoveAt(0);
+            EmptyStream.Visibility = _stream.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (rows.Count > 0 && !StreamList.IsMouseOver) StreamList.ScrollIntoView(_stream[_stream.Count - 1]);   // 滑鼠停在上面時不自動捲動
+        }
+
+        /// <summary>切換指令流顯示的儀器: 從已處理的事件重建最後幾百筆。</summary>
+        void StreamFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            var opt = StreamFilter.SelectedItem as StreamFilterOption;
+            int inst = opt != null ? opt.Idx : -1;
+            if (inst == _streamInst) return;
+            _streamInst = inst;
+            _stream.Clear();
+            Analyzer a = _viewAnalyzer;
+            if (a == null) return;
+            var rows = new List<StreamItem>();
+            for (int i = _lastEvent - 1; i >= 0 && rows.Count < MaxStreamRows; i--)
+            {
+                StreamItem row = ToStreamRow(a, a.Events[i]);
+                if (row != null) rows.Add(row);
+            }
+            rows.Reverse();
+            AppendStream(rows);
+            if (rows.Count > 0) StreamList.ScrollIntoView(_stream[_stream.Count - 1]);
         }
 
         async Task StopCapture()
@@ -278,6 +363,19 @@ namespace AteBench
             Finish(s.Analyzer, path);
         }
 
+        /// <summary>擷取中處理紀錄時發生錯誤: 停止 I/O Trace (否則它會一直擷取下去)，trace.xml 保留供之後重新分析。</summary>
+        void AbortCapture(Session s, Exception ex)
+        {
+            _poll.Stop();
+            try { s.Trace.Stop(); }
+            catch (Exception) { /* 已在錯誤處理中 */ }
+            Scope.Active = false;
+            _session = null;
+            SetState(State.Idle, "待命", IdleHint);
+            ShowBanner(false, "擷取時發生錯誤，已停止擷取",
+                ex.Message + "　紀錄檔保留在 " + s.LogPath + "，可用命令列 AteBench.exe analyze 重新分析。", false);
+        }
+
         void Finish(Analyzer a, string path)
         {
             _reportPath = path;
@@ -288,32 +386,7 @@ namespace AteBench
             if (Environment.GetEnvironmentVariable("ATEBENCH_NO_OPEN") != "1") OpenPath(path);
         }
 
-        // ------------------------------------------------------------------ 既有紀錄檔 / 報告
-        async void OpenExisting_Click(object sender, RoutedEventArgs e)
-        {
-            if (_state != State.Idle) return;
-            var dlg = new Microsoft.Win32.OpenFileDialog { Title = "選擇 I/O Trace XML 紀錄檔", Filter = "I/O Trace XML (*.xml)|*.xml" };
-            if (dlg.ShowDialog(this) != true) return;
-            string xml = dlg.FileName;
-            bool normalize = NormalizeSwitch.IsChecked == true;
-
-            ResetDashboard();
-            SetState(State.Busy, "分析中…", Path.GetFileName(xml));
-            Analyzer analyzer = null;
-            string path = null;
-            Exception error = null;
-            try { path = await Task.Run(() => Session.AnalyzeFile(xml, null, normalize, out analyzer)); }
-            catch (Exception ex) { error = ex; }
-            SetState(State.Idle, error == null ? "完成" : "待命", "可以按下按鈕開始新的擷取。");
-            if (error != null)
-            {
-                ShowBanner(false, "分析失敗", error.Message, false);
-                return;
-            }
-            SyncDashboard(analyzer, false);
-            Finish(analyzer, path);
-        }
-
+        // ------------------------------------------------------------------ 報告
         void OpenReport_Click(object sender, RoutedEventArgs e) { OpenPath(_reportPath); }
 
         void OpenFolder_Click(object sender, RoutedEventArgs e)

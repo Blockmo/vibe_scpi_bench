@@ -12,7 +12,6 @@ namespace AteBench
     /// </summary>
     public static class ThemeManager
     {
-        const string SettingsKey = @"Software\ATE Bench";
         const string ThemeValue = "Theme";
 
         static ResourceDictionary _palette;
@@ -58,27 +57,14 @@ namespace AteBench
 
         static AppTheme? LoadSaved()
         {
-            try
-            {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(SettingsKey))
-                {
-                    AppTheme t;
-                    string v = k != null ? k.GetValue(ThemeValue) as string : null;
-                    if (v != null && Enum.TryParse(v, out t)) return t;
-                }
-            }
-            catch (Exception) { /* 讀不到設定就用預設值 */ }
-            return null;
+            AppTheme t;
+            string v = Settings.Get(ThemeValue);
+            return v != null && Enum.TryParse(v, out t) ? t : (AppTheme?)null;
         }
 
         static void Save(AppTheme theme)
         {
-            try
-            {
-                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(SettingsKey))
-                    k.SetValue(ThemeValue, theme.ToString());
-            }
-            catch (Exception) { /* 設定存不下來不影響使用 */ }
+            Settings.Set(ThemeValue, theme.ToString());
         }
 
         /// <summary>Windows「選擇您的預設應用程式模式」。</summary>
